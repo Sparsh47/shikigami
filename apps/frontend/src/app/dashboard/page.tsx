@@ -4,7 +4,10 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Navbar } from "@/components/Navbar";
 import { GitHubUser } from "@/types/user";
-import { AgentDeployment } from "@/types/repo";
+import type { AgentDeployment } from "@/types/repo";
+import { fetchCurrentUser } from "@/features/auth/api";
+import { useDeployments } from "@/features/deployments/hooks/use-deployments";
+import { getStatusPresentation, relativeTime } from "@/features/deployments/utils";
 import {
     Plus,
     Search,
@@ -16,103 +19,33 @@ import {
     RefreshCw,
     Layers,
     AlertCircle,
-    CheckCircle2,
-    XCircle,
-    CircleDashed,
 } from "lucide-react";
 
-type DeployStatus = "ready" | "building" | "failed" | "queued";
-
-function relativeTime(iso: string) {
-    const diff = Date.now() - new Date(iso).getTime();
-    const mins = Math.floor(diff / 60_000);
-    if (mins < 1) return "just now";
-    if (mins < 60) return `${mins}m ago`;
-    const hrs = Math.floor(mins / 60);
-    if (hrs < 24) return `${hrs}h ago`;
-    return `${Math.floor(hrs / 24)}d ago`;
-}
-
-function statusConfig(status: DeployStatus) {
-    switch (status) {
-        case "ready":
-            return {
-                label: "Ready",
-                dot: "bg-emerald-400",
-                badge: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
-                icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />,
-            };
-        case "building":
-            return {
-                label: "Building",
-                dot: "bg-amber-400 animate-pulse",
-                badge: "bg-amber-500/10 text-amber-400 border-amber-500/20",
-                icon: <Loader2 className="h-3.5 w-3.5 text-amber-400 animate-spin" />,
-            };
-        case "failed":
-            return {
-                label: "Failed",
-                dot: "bg-red-400",
-                badge: "bg-red-500/10 text-red-400 border-red-500/20",
-                icon: <XCircle className="h-3.5 w-3.5 text-red-400" />,
-            };
-        case "queued":
-            return {
-                label: "Queued",
-                dot: "bg-[var(--text-muted)]",
-                badge: "bg-[var(--border)] text-[var(--text-muted)] border-[#3e3730]",
-                icon: <CircleDashed className="h-3.5 w-3.5 text-[var(--text-muted)]" />,
-            };
-    }
-}
+type DeployStatus = import("@/features/deployments/types").DeploymentStatus;
 
 export default function Dashboard() {
     const [user, setUser] = useState<GitHubUser | null>(null);
     const [loading, setLoading] = useState(true);
-    const [deploymentsLoading, setDeploymentsLoading] = useState(false);
-    const [deploymentsError, setDeploymentsError] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [statusFilter, setStatusFilter] = useState<"all" | DeployStatus>("all");
-    const [deployments, setDeployments] = useState<AgentDeployment[]>([]);
-
-    async function loadDeployments() {
-        setDeploymentsLoading(true);
-        setDeploymentsError(null);
-        try {
-            const res = await fetch("/api/deployments");
-            if (res.status === 401) {
-                setDeploymentsError("Session expired — please log in again.");
-                return;
-            }
-            if (!res.ok) throw new Error(`API returned ${res.status}`);
-            const data = await res.json();
-            setDeployments(data.deployments ?? []);
-        } catch (err) {
-            console.warn("Backend unavailable:", err);
-            setDeploymentsError("Could not reach backend — make sure the API is running.");
-        } finally {
-            setDeploymentsLoading(false);
-        }
-    }
+    const {
+        deployments,
+        isLoading: deploymentsLoading,
+        error: deploymentsError,
+        reload: loadDeployments,
+    } = useDeployments(Boolean(user));
 
     useEffect(() => {
         async function loadUser() {
             try {
-                const response = await fetch("/api/auth/github/me");
-                if (!response.ok) {
-                    setLoading(false);
-                    return;
-                }
-                const data = await response.json();
-                setUser(data.user);
-                await loadDeployments();
+                setUser(await fetchCurrentUser());
             } catch (error) {
                 console.error("Failed to load user:", error);
             } finally {
                 setLoading(false);
             }
         }
-        loadUser();
+        void loadUser();
     }, []);
 
     if (loading) {
@@ -280,7 +213,7 @@ export default function Dashboard() {
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                         {filtered.map((dep) => {
-                            const sc = statusConfig(dep.status);
+                            const sc = getStatusPresentation(dep.status);
                             return (
                                 <div
                                     key={dep.id}

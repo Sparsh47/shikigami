@@ -1,5 +1,5 @@
 import { Worker, DelayedError } from "bullmq";
-import { redisConnection, createRedisClient } from "@repo/redis";
+import { redisConnection } from "@repo/redis";
 import { createKanikoJob, readJob, deleteJob } from "@repo/k8s";
 import { prisma } from "@repo/db";
 import { publishEvent } from "./lib/utils.js";

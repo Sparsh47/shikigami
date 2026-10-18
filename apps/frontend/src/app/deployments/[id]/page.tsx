@@ -5,7 +5,11 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { GitHubUser } from "@/types/user";
-import { AgentDeployment } from "@/types/repo";
+import { fetchCurrentUser } from "@/features/auth/api";
+import { redeployDeployment } from "@/features/deployments/api";
+import { useDeployment } from "@/features/deployments/hooks/use-deployment";
+import { getLogLevelColor, getStatusPresentation, relativeTime } from "@/features/deployments/utils";
+import type { DeploymentLogLine } from "@/features/deployments/types";
 import {
     GitBranch,
     GitCommit,
@@ -25,65 +29,8 @@ import {
     Settings,
 } from "lucide-react";
 
-type DeployStatus = "ready" | "building" | "failed" | "queued";
-
-interface LogLine {
-    ts: string;
-    level: "info" | "warn" | "error" | "debug";
-    msg: string;
-}
-
-function statusConfig(status: DeployStatus) {
-    switch (status) {
-        case "ready":
-            return {
-                label: "Ready",
-                dot: "bg-emerald-400",
-                badge: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
-                icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />,
-            };
-        case "building":
-            return {
-                label: "Building",
-                dot: "bg-amber-400 animate-pulse",
-                badge: "bg-amber-500/10 text-amber-400 border-amber-500/20",
-                icon: <Loader2 className="h-3.5 w-3.5 text-amber-400 animate-spin" />,
-            };
-        case "failed":
-            return {
-                label: "Failed",
-                dot: "bg-red-400",
-                badge: "bg-red-500/10 text-red-400 border-red-500/20",
-                icon: <XCircle className="h-3.5 w-3.5 text-red-400" />,
-            };
-        case "queued":
-            return {
-                label: "Queued",
-                dot: "bg-[var(--text-muted)]",
-                badge: "bg-[var(--border)] text-[var(--text-muted)] border-[#3e3730]",
-                icon: <CircleDashed className="h-3.5 w-3.5 text-[var(--text-muted)]" />,
-            };
-    }
-}
-
-function relativeTime(iso: string) {
-    const diff = Date.now() - new Date(iso).getTime();
-    const mins = Math.floor(diff / 60_000);
-    if (mins < 1) return "just now";
-    if (mins < 60) return `${mins}m ago`;
-    const hrs = Math.floor(mins / 60);
-    if (hrs < 24) return `${hrs}h ago`;
-    return `${Math.floor(hrs / 24)}d ago`;
-}
-
-function logLevelColor(level: LogLine["level"]) {
-    switch (level) {
-        case "error": return "text-red-400";
-        case "warn": return "text-amber-300";
-        case "info": return "text-sky-400";
-        case "debug": return "text-slate-400";
-    }
-}
+type DeployStatus = import("@/features/deployments/types").DeploymentStatus;
+type LogLine = DeploymentLogLine;
 
 function CopyButton({ text }: { text: string }) {
     const [copied, setCopied] = useState(false);
@@ -134,8 +81,7 @@ function InfoRow({ label, value, mono = false, children }: {
 export default function DeploymentDetailPage() {
     const { id } = useParams<{ id: string }>();
     const [user, setUser] = useState<GitHubUser | null>(null);
-    const [deployment, setDeployment] = useState<AgentDeployment | null>(null);
-    const [notFound, setNotFound] = useState(false);
+    const { deployment, notFound } = useDeployment(id);
     const [logs, setLogs] = useState<LogLine[]>([]);
     const [logsRunning, setLogsRunning] = useState(false);
     const logsEndRef = useRef<HTMLDivElement>(null);
@@ -145,77 +91,23 @@ export default function DeploymentDetailPage() {
     const [redeploying, setRedeploying] = useState(false);
 
     useEffect(() => {
-        fetch("/api/auth/github/me")
-            .then((r) => r.ok ? r.json() : null)
-            .then((d) => d && setUser(d.user))
+        fetchCurrentUser()
+            .then(setUser)
             .catch(() => { });
     }, []);
-
-    useEffect(() => {
-        let isMounted = true;
-
-        async function fetchDeployment() {
-            try {
-                const res = await fetch(`/api/deployments/${id}`);
-                const deploymentRes = await res.json();
-                const d = deploymentRes.deployment;
-
-                if (d && isMounted) {
-                    setDeployment((prev) => {
-                        if (!prev) return d;
-                        if (
-                            prev.id === d.id &&
-                            prev.status === d.status &&
-                            prev.updatedAt === d.updatedAt &&
-                            prev.url === d.url
-                        ) {
-                            return prev;
-                        }
-                        return d;
-                    });
-                } else if (isMounted) {
-                    setNotFound(true);
-                }
-            } catch {
-                if (isMounted) setNotFound(true);
-            }
-        }
-
-        fetchDeployment();
-
-        const interval = setInterval(() => {
-            fetchDeployment();
-        }, 3000);
-
-        return () => {
-            isMounted = false;
-            clearInterval(interval);
-        };
-    }, [id]);
 
 
     const handleRedeploy = async () => {
         if (!deployment || redeploying) return;
         setRedeploying(true);
         try {
-            const res = await fetch(`/api/deployments/${deployment.id}/redeploy`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({}),
-            });
-            if (res.ok) {
-                const data = await res.json();
-                if (data.deploymentId) {
-                    window.location.href = `/deployments/${data.deploymentId}`;
-                    return;
-                }
-            } else {
-                const err = await res.json().catch(() => ({}));
-                console.error("Failed to redeploy", err);
-                alert(err.error || "Failed to trigger redeployment");
+            const deploymentId = await redeployDeployment(deployment.id);
+            if (deploymentId) {
+                window.location.href = `/deployments/${deploymentId}`;
             }
-        } catch (e) {
-            console.error("Failed to redeploy", e);
+        } catch (error) {
+            console.error("Failed to redeploy", error);
+            alert(error instanceof Error ? error.message : "Failed to trigger redeployment");
         } finally {
             setRedeploying(false);
         }
@@ -348,7 +240,7 @@ export default function DeploymentDetailPage() {
         );
     }
 
-    const sc = statusConfig(deployment.status);
+    const sc = getStatusPresentation(deployment.status);
 
     // Pipeline steps
     const pipelineSteps: { step: string; state: "done" | "current" | "upcoming" | "failed" }[] = [
@@ -575,7 +467,7 @@ export default function DeploymentDetailPage() {
                                             <span className="shrink-0 text-slate-700 group-hover:text-slate-500 transition-colors select-none tabular-nums">
                                                 {new Date(line.ts).toLocaleTimeString("en-US", { hour12: false })}
                                             </span>
-                                            <span className={`shrink-0 w-10 uppercase text-[10px] font-bold tracking-wider ${logLevelColor(line.level)}`}>
+                                            <span className={`shrink-0 w-10 uppercase text-[10px] font-bold tracking-wider ${getLogLevelColor(line.level)}`}>
                                                 {line.level}
                                             </span>
                                             <span className="text-slate-200 break-all">{line.msg}</span>

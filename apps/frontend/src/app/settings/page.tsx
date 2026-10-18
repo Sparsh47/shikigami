@@ -1,11 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { GithubIcon } from "@/components/GithubIcon";
 import { DockerIcon } from "@/components/DockerIcon";
-import { GitHubUser } from "@/types/user";
+import { useAccountSettings } from "@/features/settings/hooks/use-account-settings";
 import {
     ShieldAlert,
     CheckCircle2,
@@ -23,119 +21,29 @@ import {
 } from "lucide-react";
 
 export default function SettingsPage() {
-    const [user, setUser] = useState<GitHubUser | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [isRevoking, setIsRevoking] = useState(false);
-    const [showConfirmModal, setShowConfirmModal] = useState(false);
-    const router = useRouter();
-
-    // Docker PAT state
-    const [dockerUsername, setDockerUsername] = useState("");
-    const [dockerPat, setDockerPat] = useState("");
-    const [showPat, setShowPat] = useState(false);
-    const [isSavingPat, setIsSavingPat] = useState(false);
-    const [patError, setPatError] = useState<string | null>(null);
-    const [patSuccess, setPatSuccess] = useState(false);
-    const [connectedDockerUsername, setConnectedDockerUsername] = useState<string | null>(null);
-    const [showInstructions, setShowInstructions] = useState(false);
-    const [isDisconnectingDocker, setIsDisconnectingDocker] = useState(false);
-
-    useEffect(() => {
-        async function loadUser() {
-            try {
-                const res = await fetch("/api/auth/github/me");
-                if (res.ok) {
-                    const data = await res.json();
-                    setUser(data.user);
-                } else {
-                    router.push("/");
-                }
-            } catch (err) {
-                console.error("Failed to load user in Settings:", err);
-            } finally {
-                setLoading(false);
-            }
-        }
-        loadUser();
-
-        // Check if Docker is already connected via cookie
-        const cookies = document.cookie.split(";").reduce<Record<string, string>>((acc, c) => {
-            const [k, v] = c.trim().split("=");
-            if (k && v) acc[k] = decodeURIComponent(v);
-            return acc;
-        }, {});
-        if (cookies["docker_username"]) {
-            setConnectedDockerUsername(cookies["docker_username"]);
-        }
-    }, [router]);
-
-    const handleRevoke = async () => {
-        try {
-            setIsRevoking(true);
-            const res = await fetch("/api/auth/github/revoke", { method: "POST" });
-            if (res.ok) {
-                router.push("/");
-                router.refresh();
-            } else {
-                alert("Failed to revoke access. Please try again.");
-                setIsRevoking(false);
-            }
-        } catch (err) {
-            console.error("Revoke error:", err);
-            alert("An error occurred while revoking access.");
-            setIsRevoking(false);
-        }
-    };
-
-    const handleSavePat = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setPatError(null);
-        setPatSuccess(false);
-
-        if (!dockerUsername.trim()) {
-            setPatError("Docker Hub username is required.");
-            return;
-        }
-        if (!dockerPat.trim()) {
-            setPatError("Personal Access Token is required.");
-            return;
-        }
-
-        try {
-            setIsSavingPat(true);
-            const res = await fetch("/api/auth/docker/pat", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ username: dockerUsername.trim(), token: dockerPat.trim() }),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                setPatError(data.error || "Failed to connect Docker Hub.");
-                return;
-            }
-            setConnectedDockerUsername(data.username);
-            setPatSuccess(true);
-            setDockerUsername("");
-            setDockerPat("");
-            setTimeout(() => setPatSuccess(false), 3000);
-        } catch (err) {
-            setPatError("An unexpected error occurred. Please try again.");
-        } finally {
-            setIsSavingPat(false);
-        }
-    };
-
-    const handleDisconnectDocker = async () => {
-        try {
-            setIsDisconnectingDocker(true);
-            await fetch("/api/auth/docker/pat", { method: "DELETE" });
-            setConnectedDockerUsername(null);
-        } catch {
-            // ignore
-        } finally {
-            setIsDisconnectingDocker(false);
-        }
-    };
+    const {
+        user,
+        loading,
+        isRevoking,
+        showConfirmModal,
+        setShowConfirmModal,
+        revokeAccess,
+        dockerUsername,
+        dockerPat,
+        showPat,
+        isSavingPat,
+        patError,
+        patSuccess,
+        connectedDockerUsername,
+        showInstructions,
+        isDisconnectingDocker,
+        setDockerUsername,
+        setDockerPat,
+        setShowPat,
+        setShowInstructions,
+        saveDockerPat,
+        disconnectDocker,
+    } = useAccountSettings();
 
     if (loading) {
         return (
@@ -313,7 +221,7 @@ export default function SettingsPage() {
                                             </div>
                                             <button
                                                 type="button"
-                                                onClick={handleDisconnectDocker}
+                                                onClick={disconnectDocker}
                                                 disabled={isDisconnectingDocker}
                                                 className="inline-flex items-center gap-1.5 justify-center whitespace-nowrap rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:border-rose-500/40 hover:text-rose-400 disabled:opacity-50 shrink-0 cursor-pointer"
                                             >
@@ -404,7 +312,7 @@ export default function SettingsPage() {
                                     </div>
 
                                     {/* PAT form */}
-                                    <form onSubmit={handleSavePat} className="space-y-3">
+                                    <form onSubmit={saveDockerPat} className="space-y-3">
                                         {/* Username */}
                                         <div className="space-y-1.5">
                                             <label
@@ -421,7 +329,7 @@ export default function SettingsPage() {
                                                     autoComplete="username"
                                                     placeholder="yourDockerUsername"
                                                     value={dockerUsername}
-                                                    onChange={(e) => { setDockerUsername(e.target.value); setPatError(null); }}
+                                                    onChange={(e) => setDockerUsername(e.target.value)}
                                                     className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] py-2.5 pl-9 pr-4 text-sm text-[var(--text-body)] placeholder-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
                                                 />
                                             </div>
@@ -443,7 +351,7 @@ export default function SettingsPage() {
                                                     autoComplete="current-password"
                                                     placeholder="dckr_pat_••••••••••••••••••••••"
                                                     value={dockerPat}
-                                                    onChange={(e) => { setDockerPat(e.target.value); setPatError(null); }}
+                                                    onChange={(e) => setDockerPat(e.target.value)}
                                                     className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] py-2.5 pl-9 pr-11 text-sm text-[var(--text-body)] placeholder-[var(--text-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 font-mono"
                                                 />
                                                 <button
@@ -537,7 +445,7 @@ export default function SettingsPage() {
                                 type="button"
                                 onClick={() => {
                                     setShowConfirmModal(false);
-                                    handleRevoke();
+                                    void revokeAccess();
                                 }}
                                 disabled={isRevoking}
                                 className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors disabled:opacity-50"

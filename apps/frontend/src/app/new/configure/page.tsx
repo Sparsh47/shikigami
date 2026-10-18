@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { GitHubUser } from "@/types/user";
+import { fetchCurrentUser, fetchDockerUsername } from "@/features/auth/api";
+import { FRAMEWORK_OPTIONS, PRESET_ENV_VARS } from "@/features/configure/constants";
 import {
     ArrowLeft,
     ArrowRight,
@@ -33,58 +35,6 @@ interface EnvVar {
     value: string;
     isSecret: boolean;
 }
-
-const FRAMEWORK_OPTIONS = [
-    {
-        id: "langgraph",
-        name: "LangGraph / LangChain",
-        lang: "Python",
-        defaultBuild: "pip install -r requirements.txt",
-        defaultRun: "python -m src.agent",
-    },
-    {
-        id: "crewai",
-        name: "CrewAI Multi-Agent",
-        lang: "Python",
-        defaultBuild: "pip install -r requirements.txt",
-        defaultRun: "python main.py",
-    },
-    {
-        id: "fastapi",
-        name: "FastAPI Agent Service",
-        lang: "Python",
-        defaultBuild: "pip install -r requirements.txt",
-        defaultRun: "uvicorn app.main:app --host 0.0.0.0 --port 8080",
-    },
-    {
-        id: "typescript",
-        name: "TypeScript / Vercel AI SDK",
-        lang: "TypeScript",
-        defaultBuild: "npm install && npm run build",
-        defaultRun: "npm start",
-    },
-    {
-        id: "autogen",
-        name: "AutoGen (Microsoft)",
-        lang: "Python",
-        defaultBuild: "pip install -r requirements.txt",
-        defaultRun: "python -u agent.py",
-    },
-    {
-        id: "dockerfile",
-        name: "Custom Dockerfile (Kaniko)",
-        lang: "Dockerfile",
-        defaultBuild: "kaniko --dockerfile=Dockerfile",
-        defaultRun: "container entrypoint",
-    },
-];
-
-const PRESET_ENV_VARS = [
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "TAVILY_API_KEY",
-    "MODEL_NAME",
-];
 
 function ConfigureAgentContent() {
     const router = useRouter();
@@ -140,26 +90,14 @@ function ConfigureAgentContent() {
     const [deployError, setDeployError] = useState<string | null>(null);
 
     useEffect(() => {
-        async function loadUser() {
-            try {
-                const [githubRes, dockerRes] = await Promise.all([
-                    fetch("/api/auth/github/me"),
-                    fetch("/api/auth/docker/me"),
-                ]);
-                if (githubRes.ok) {
-                    const data = await githubRes.json();
-                    setUser(data.user);
-                }
-                if (dockerRes.ok) {
-                    const data = await dockerRes.json();
-                    setDockerUsername(data.user.username);
-                }
-                // If docker/me returns 401 it just means no PAT is configured — that's fine.
-            } catch (err) {
-                console.error("Failed to load user:", err);
-            }
-        }
-        loadUser();
+        Promise.all([fetchCurrentUser(), fetchDockerUsername()])
+            .then(([currentUser, username]) => {
+                setUser(currentUser);
+                setDockerUsername(username);
+            })
+            .catch((error) => {
+                console.error("Failed to load user:", error);
+            });
     }, []);
 
     const handleFrameworkChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
