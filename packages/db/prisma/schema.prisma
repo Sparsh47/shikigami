@@ -38,6 +38,12 @@ model Agent {
 
   dockerUsername String?
 
+  chatEndpoint String?
+  healthEndpoint String?
+  streamingProtocol String?
+  platformTier Platformtier @default(GENERIC)
+  capabilityManifest Json?
+
   envVars   EnvVar[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -69,6 +75,14 @@ model Deployment {
 enum DeploymentStatus {
   QUEUED
   BUILDING
+  BUILD_FAILED
+  DEPLOYING
+  STARTING
   READY
   FAILED
+}
+
+enum Platformtier {
+  GENERIC
+  AGENT
 }

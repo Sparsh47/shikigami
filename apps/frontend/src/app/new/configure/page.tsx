@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { GitHubUser } from "@/types/user";
 import { fetchCurrentUser, fetchDockerUsername } from "@/features/auth/api";
-import { FRAMEWORK_OPTIONS, PRESET_ENV_VARS } from "@/features/configure/constants";
+import { PRESET_ENV_VARS, DEFAULT_CAPABILITIES } from "@/features/configure/constants";
 import {
     ArrowLeft,
     ArrowRight,
@@ -27,6 +27,7 @@ import {
     ChevronDown,
     ChevronUp,
     ExternalLink,
+    Zap,
 } from "lucide-react";
 
 interface EnvVar {
@@ -36,6 +37,14 @@ interface EnvVar {
     isSecret: boolean;
 }
 
+type StreamingProtocol = "http" | "sse" | "websocket";
+
+const PROTOCOL_OPTIONS: { id: StreamingProtocol; label: string; description: string }[] = [
+    { id: "http", label: "HTTP", description: "Standard request / response" },
+    { id: "sse", label: "SSE", description: "Server-sent event streaming" },
+    { id: "websocket", label: "WebSocket", description: "Full-duplex streaming" },
+];
+
 function ConfigureAgentContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
@@ -43,7 +52,6 @@ function ConfigureAgentContent() {
     const repoParam = searchParams.get("repo") || "";
     const nameParam = searchParams.get("name") || "";
     const branchParam = searchParams.get("branch") || "main";
-    const langParam = searchParams.get("lang") || "";
     const isPrivate = searchParams.get("private") === "1";
     const templateParam = searchParams.get("template") || "";
     const htmlUrlParam = searchParams.get("url") || "";
@@ -51,27 +59,23 @@ function ConfigureAgentContent() {
     const [user, setUser] = useState<GitHubUser | null>(null);
     const [dockerUsername, setDockerUsername] = useState<string | null>(null);
 
-    // Initial framework detection
-    const initialFramework = React.useMemo(() => {
-        if (langParam.toLowerCase().includes("typescript") || langParam.toLowerCase().includes("javascript")) {
-            return FRAMEWORK_OPTIONS[3];
-        }
-        return FRAMEWORK_OPTIONS[0];
-    }, [langParam]);
-
+    // Project identity
     const [agentName, setAgentName] = useState(nameParam || "my-ai-agent");
-    const [selectedFramework, setSelectedFramework] = useState(initialFramework);
     const [branch, setBranch] = useState(branchParam);
     const [rootDir, setRootDir] = useState("./");
     const [dockerfilePath, setDockerfilePath] = useState("Dockerfile");
+
+    // Runtime settings
+    const [showBuildSettings, setShowBuildSettings] = useState(false);
+    const [overrideRun, setOverrideRun] = useState(false);
+    const [customRunCmd, setCustomRunCmd] = useState("");
     const [port, setPort] = useState("8080");
 
-    // Build settings
-    const [showBuildSettings, setShowBuildSettings] = useState(false);
-    const [overrideBuild, setOverrideBuild] = useState(false);
-    const [customBuildCmd, setCustomBuildCmd] = useState(initialFramework.defaultBuild);
-    const [overrideRun, setOverrideRun] = useState(false);
-    const [customRunCmd, setCustomRunCmd] = useState(initialFramework.defaultRun);
+    // Agent capabilities
+    const [showCapabilities, setShowCapabilities] = useState(false);
+    const [chatEndpoint, setChatEndpoint] = useState(DEFAULT_CAPABILITIES.chatEndpoint);
+    const [healthEndpoint, setHealthEndpoint] = useState(DEFAULT_CAPABILITIES.healthEndpoint);
+    const [streamingProtocol, setStreamingProtocol] = useState<StreamingProtocol>(DEFAULT_CAPABILITIES.streamingProtocol);
 
     // Environment Variables
     const [envVars, setEnvVars] = useState<EnvVar[]>([
@@ -84,7 +88,7 @@ function ConfigureAgentContent() {
     const [cpu, setCpu] = useState<"0.5 vCPU" | "1.0 vCPU" | "2.0 vCPU">("1.0 vCPU");
     const [scalingMode, setScalingMode] = useState<"serverless" | "dedicated">("serverless");
 
-    // Deploy State
+    // Deploy state
     const [isDeploying, setIsDeploying] = useState(false);
     const [deployStep, setDeployStep] = useState<string>("");
     const [deployError, setDeployError] = useState<string | null>(null);
@@ -99,19 +103,6 @@ function ConfigureAgentContent() {
                 console.error("Failed to load user:", error);
             });
     }, []);
-
-    const handleFrameworkChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const fw = FRAMEWORK_OPTIONS.find((f) => f.id === e.target.value) || FRAMEWORK_OPTIONS[0];
-        setSelectedFramework(fw);
-        if (!overrideBuild) {
-            setCustomBuildCmd(
-                fw.id === "dockerfile"
-                    ? `kaniko --dockerfile=${dockerfilePath.trim() || "Dockerfile"}`
-                    : fw.defaultBuild
-            );
-        }
-        if (!overrideRun) setCustomRunCmd(fw.defaultRun);
-    };
 
     const addEnvVar = (presetKey?: string) => {
         const newVar: EnvVar = {
@@ -131,7 +122,10 @@ function ConfigureAgentContent() {
         setEnvVars((prev) =>
             prev.map((v) => {
                 if (v.id !== id) return v;
-                const isSecret = field === "key" ? val.toLowerCase().includes("key") || val.toLowerCase().includes("secret") : v.isSecret;
+                const isSecret =
+                    field === "key"
+                        ? val.toLowerCase().includes("key") || val.toLowerCase().includes("secret")
+                        : v.isSecret;
                 return { ...v, [field]: val, isSecret };
             })
         );
@@ -155,30 +149,26 @@ function ConfigureAgentContent() {
             cloneUrl = `${cloneUrl}.git`;
         }
 
-        const defaultBuildCmd =
-            selectedFramework.id === "dockerfile"
-                ? `kaniko --dockerfile=${dockerfilePath.trim() || "Dockerfile"}`
-                : selectedFramework.defaultBuild;
-        const buildCmd = overrideBuild ? customBuildCmd : defaultBuildCmd;
-        const rawRunCmd = overrideRun ? customRunCmd : selectedFramework.defaultRun;
-        const runCmd = rawRunCmd === "container entrypoint" ? "" : rawRunCmd;
+        const runCmd = overrideRun ? customRunCmd : "";
         const cpuValue = parseFloat(cpu.replace(/[^0-9.]/g, "")) || 1.0;
 
         const payload = {
             agentName: agentName.trim(),
-            framework: selectedFramework.name,
+            // "framework" is kept for API compatibility but is no longer user-facing.
+            // Capability routing is now explicit via chatEndpoint / healthEndpoint / streamingProtocol.
+            framework: "custom",
             repoFullName: repoParam || agentName.trim(),
             cloneUrl,
             branch: branch || "main",
             isPrivate: Boolean(isPrivate),
             rootDir: rootDir || "./",
             dockerfilePath: dockerfilePath || "Dockerfile",
-            buildCommand: buildCmd,
+            buildCommand: "",
             runCommand: runCmd,
             port: parseInt(port, 10) || 8080,
-            memory: memory,
+            memory,
             cpu: cpuValue,
-            scalingMode: scalingMode,
+            scalingMode,
             dockerUsername: dockerUsername ?? null,
             envVars: envVars
                 .filter((v) => v.key.trim() !== "")
@@ -194,9 +184,7 @@ function ConfigureAgentContent() {
 
             const res = await fetch("/api/deployments/create", {
                 method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                },
+                headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
             });
 
@@ -206,14 +194,13 @@ function ConfigureAgentContent() {
             }
 
             setDeployStep("Build job queued successfully in cluster!");
-
-            setTimeout(() => {
-                router.push("/dashboard");
-            }, 1200);
+            setTimeout(() => router.push("/dashboard"), 1200);
         } catch (err: any) {
             console.error("Deployment request failed:", err);
             setIsDeploying(false);
-            setDeployError(err.message || "Failed to create deployment. Is the backend running on port 8080?");
+            setDeployError(
+                err.message || "Failed to create deployment. Is the backend running on port 8080?"
+            );
         }
     };
 
@@ -224,20 +211,15 @@ function ConfigureAgentContent() {
             <Navbar user={user} />
 
             <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-10 sm:px-6 lg:px-8 space-y-8">
+
                 {/* Back + Header */}
                 <div>
                     <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-muted)] mb-4">
-                        <Link
-                            href="/dashboard"
-                            className="hover:text-[var(--text-heading)] transition-colors"
-                        >
+                        <Link href="/dashboard" className="hover:text-[var(--text-heading)] transition-colors">
                             Deployments
                         </Link>
                         <span>/</span>
-                        <Link
-                            href="/new"
-                            className="hover:text-[var(--text-heading)] transition-colors"
-                        >
+                        <Link href="/new" className="hover:text-[var(--text-heading)] transition-colors">
                             {displayRepoName.split("/")[1]}
                         </Link>
                         <span>/</span>
@@ -256,7 +238,7 @@ function ConfigureAgentContent() {
                         Configure Agent Deployment
                     </h1>
                     <p className="mt-1 text-sm text-[var(--text-muted)]">
-                        Review repository settings, framework presets, runtime environment, and container scaling.
+                        Set up your container build, runtime environment, and agent interface.
                     </p>
                 </div>
 
@@ -273,13 +255,11 @@ function ConfigureAgentContent() {
                                 </span>
                                 {isPrivate ? (
                                     <span className="inline-flex items-center gap-1 rounded-md bg-[var(--border)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-                                        <Lock className="h-2.5 w-2.5" />
-                                        Private
+                                        <Lock className="h-2.5 w-2.5" /> Private
                                     </span>
                                 ) : (
                                     <span className="inline-flex items-center gap-1 rounded-md bg-[var(--border)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-                                        <Globe className="h-2.5 w-2.5" />
-                                        Public
+                                        <Globe className="h-2.5 w-2.5" /> Public
                                     </span>
                                 )}
                                 {templateParam && (
@@ -290,7 +270,7 @@ function ConfigureAgentContent() {
                             </div>
                             <div className="mt-1 flex items-center gap-3 text-xs text-[var(--text-muted)]">
                                 <span className="inline-flex items-center gap-1">
-                                    <GitBranch className="h-3 w-3 text-[var(--text-muted)]" />
+                                    <GitBranch className="h-3 w-3" />
                                     {branch}
                                 </span>
                                 {htmlUrlParam && (
@@ -300,8 +280,7 @@ function ConfigureAgentContent() {
                                         rel="noreferrer"
                                         className="inline-flex items-center gap-1 hover:text-[var(--text-heading)] transition-colors"
                                     >
-                                        GitHub
-                                        <ExternalLink className="h-2.5 w-2.5" />
+                                        GitHub <ExternalLink className="h-2.5 w-2.5" />
                                     </a>
                                 )}
                             </div>
@@ -319,7 +298,7 @@ function ConfigureAgentContent() {
                 {/* Configuration Sections */}
                 <div className="space-y-6">
 
-                    {/* Section 1: General Project & Framework Settings */}
+                    {/* ── Section 1: Project Settings ── */}
                     <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] overflow-hidden">
                         <div className="border-b border-[var(--border)] px-6 py-4 flex items-center gap-2.5">
                             <Sliders className="h-4 w-4 text-[var(--accent)]" />
@@ -327,6 +306,7 @@ function ConfigureAgentContent() {
                         </div>
 
                         <div className="p-6 space-y-5">
+                            {/* Row 1: Agent Name + Branch */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                                 <div>
                                     <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
@@ -340,32 +320,12 @@ function ConfigureAgentContent() {
                                         className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] px-3.5 py-2 text-sm text-[var(--text-heading)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]/50 focus:outline-none transition-colors"
                                     />
                                     <p className="mt-1.5 text-[11px] text-[var(--text-muted)] font-mono">
-                                        Domain: https://{agentName.trim().toLowerCase().replace(/[^a-z0-9-]/g, "") || "agent"}.shikigami.app
+                                        https://
+                                        {agentName.trim().toLowerCase().replace(/[^a-z0-9-]/g, "") || "agent"}
+                                        .shikigami.app
                                     </p>
                                 </div>
 
-                                <div>
-                                    <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
-                                        Framework / Architecture Preset
-                                    </label>
-                                    <select
-                                        value={selectedFramework.id}
-                                        onChange={handleFrameworkChange}
-                                        className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] px-3.5 py-2 text-sm text-[var(--text-heading)] focus:border-[var(--accent)]/50 focus:outline-none transition-colors cursor-pointer"
-                                    >
-                                        {FRAMEWORK_OPTIONS.map((f) => (
-                                            <option key={f.id} value={f.id}>
-                                                {f.name} ({f.lang})
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                                        Auto-configures Kaniko container builder and entrypoint runner.
-                                    </p>
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-2 border-t border-[var(--border)]/60">
                                 <div>
                                     <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
                                         Production Branch
@@ -380,7 +340,10 @@ function ConfigureAgentContent() {
                                         />
                                     </div>
                                 </div>
+                            </div>
 
+                            {/* Row 2: Root Dir + Dockerfile Path */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-2 border-t border-[var(--border)]/60">
                                 <div>
                                     <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
                                         Root Directory
@@ -396,7 +359,7 @@ function ConfigureAgentContent() {
                                         />
                                     </div>
                                     <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                                        Directory where build commands run.
+                                        Build context root passed to Kaniko.
                                     </p>
                                 </div>
 
@@ -409,26 +372,22 @@ function ConfigureAgentContent() {
                                         <input
                                             type="text"
                                             value={dockerfilePath}
-                                            onChange={(e) => {
-                                                const val = e.target.value;
-                                                setDockerfilePath(val);
-                                                if (selectedFramework.id === "dockerfile" && !overrideBuild) {
-                                                    setCustomBuildCmd(`kaniko --dockerfile=${val.trim() || "Dockerfile"}`);
-                                                }
-                                            }}
+                                            onChange={(e) => setDockerfilePath(e.target.value)}
                                             placeholder="Dockerfile"
                                             className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] py-2 pl-9 pr-4 text-sm text-[var(--text-heading)] focus:border-[var(--accent)]/50 focus:outline-none transition-colors font-mono"
                                         />
                                     </div>
                                     <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                                        Relative to root directory (e.g. <span className="font-mono text-[var(--text-heading)]">Dockerfile</span> or <span className="font-mono text-[var(--text-heading)]">docker/Dockerfile</span>).
+                                        Relative to root — e.g.{" "}
+                                        <span className="font-mono text-[var(--text-heading)]">Dockerfile</span> or{" "}
+                                        <span className="font-mono text-[var(--text-heading)]">docker/Dockerfile</span>.
                                     </p>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    {/* Section 2: Build & Output Settings (Kaniko) */}
+                    {/* ── Section 2: Runtime Settings (collapsible) ── */}
                     <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] overflow-hidden">
                         <button
                             type="button"
@@ -439,10 +398,10 @@ function ConfigureAgentContent() {
                                 <Terminal className="h-4 w-4 text-[var(--accent)]" />
                                 <div>
                                     <h2 className="text-sm font-semibold text-[var(--text-heading)]">
-                                        Build & Output Settings
+                                        Runtime Settings
                                     </h2>
                                     <p className="text-[11px] text-[var(--text-muted)]">
-                                        In-cluster Kaniko build commands and execution runner
+                                        Optional start command override and container port
                                     </p>
                                 </div>
                             </div>
@@ -458,45 +417,29 @@ function ConfigureAgentContent() {
                                 <div>
                                     <div className="flex items-center justify-between mb-1.5">
                                         <label className="text-xs font-medium text-[var(--text-muted)]">
-                                            Build Command
-                                        </label>
-                                        <button
-                                            type="button"
-                                            onClick={() => setOverrideBuild(!overrideBuild)}
-                                            className="text-[11px] font-medium text-[var(--accent)] hover:underline"
-                                        >
-                                            {overrideBuild ? "Reset to default" : "Override"}
-                                        </button>
-                                    </div>
-                                    <input
-                                        type="text"
-                                        disabled={!overrideBuild}
-                                        value={customBuildCmd}
-                                        onChange={(e) => setCustomBuildCmd(e.target.value)}
-                                        className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] px-3.5 py-2 text-xs font-mono text-[var(--text-heading)] disabled:opacity-60 disabled:cursor-not-allowed focus:border-[var(--accent)]/50 focus:outline-none transition-colors"
-                                    />
-                                </div>
-
-                                <div>
-                                    <div className="flex items-center justify-between mb-1.5">
-                                        <label className="text-xs font-medium text-[var(--text-muted)]">
-                                            Run / Start Command
+                                            Start Command
                                         </label>
                                         <button
                                             type="button"
                                             onClick={() => setOverrideRun(!overrideRun)}
                                             className="text-[11px] font-medium text-[var(--accent)] hover:underline"
                                         >
-                                            {overrideRun ? "Reset to default" : "Override"}
+                                            {overrideRun ? "Use container entrypoint" : "Override"}
                                         </button>
                                     </div>
                                     <input
                                         type="text"
                                         disabled={!overrideRun}
-                                        value={customRunCmd}
+                                        value={overrideRun ? customRunCmd : "Container ENTRYPOINT / CMD (from Dockerfile)"}
                                         onChange={(e) => setCustomRunCmd(e.target.value)}
-                                        className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] px-3.5 py-2 text-xs font-mono text-[var(--text-heading)] disabled:opacity-60 disabled:cursor-not-allowed focus:border-[var(--accent)]/50 focus:outline-none transition-colors"
+                                        placeholder="e.g. python main.py"
+                                        className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] px-3.5 py-2 text-xs font-mono text-[var(--text-heading)] disabled:opacity-50 disabled:cursor-not-allowed focus:border-[var(--accent)]/50 focus:outline-none transition-colors"
                                     />
+                                    <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                                        Defaults to your Dockerfile&apos;s{" "}
+                                        <span className="font-mono text-[var(--text-heading)]">ENTRYPOINT</span> /{" "}
+                                        <span className="font-mono text-[var(--text-heading)]">CMD</span>.
+                                    </p>
                                 </div>
 
                                 <div>
@@ -514,7 +457,119 @@ function ConfigureAgentContent() {
                         )}
                     </div>
 
-                    {/* Section 3: Environment Variables */}
+                    {/* ── Section 3: Agent Interface (collapsible, NEW) ── */}
+                    <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] overflow-hidden">
+                        <button
+                            type="button"
+                            onClick={() => setShowCapabilities(!showCapabilities)}
+                            className="w-full px-6 py-4 flex items-center justify-between text-left hover:bg-[var(--bg-base)]/30 transition-colors"
+                        >
+                            <div className="flex items-center gap-2.5">
+                                <Zap className="h-4 w-4 text-[var(--accent)]" />
+                                <div>
+                                    <h2 className="text-sm font-semibold text-[var(--text-heading)]">
+                                        Agent Interface
+                                    </h2>
+                                    <p className="text-[11px] text-[var(--text-muted)]">
+                                        How Shikigami routes traffic to your agent — auto-detected from{" "}
+                                        <span className="font-mono">agent.yaml</span> if present
+                                    </p>
+                                </div>
+                            </div>
+                            {showCapabilities ? (
+                                <ChevronUp className="h-4 w-4 text-[var(--text-muted)]" />
+                            ) : (
+                                <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
+                            )}
+                        </button>
+
+                        {showCapabilities && (
+                            <div className="p-6 border-t border-[var(--border)] space-y-5">
+                                {/* Hint banner */}
+                                <div className="rounded-xl border border-[var(--accent)]/20 bg-[var(--accent)]/5 px-4 py-3 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                                    <span className="text-[var(--accent)] font-medium">Optional.</span>{" "}
+                                    If your repo has an{" "}
+                                    <span className="font-mono text-[var(--text-heading)]">agent.yaml</span>{" "}
+                                    at the root, these are auto-detected after the build. Otherwise the values
+                                    below are used. Leaving them at their defaults works for most agents.
+                                </div>
+
+                                {/* Chat + Health endpoints */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                                    <div>
+                                        <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
+                                            Chat Endpoint
+                                        </label>
+                                        <div className="relative">
+                                            <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-[var(--text-muted)] font-mono select-none">
+                                                /
+                                            </span>
+                                            <input
+                                                type="text"
+                                                value={chatEndpoint.replace(/^\//, "")}
+                                                onChange={(e) =>
+                                                    setChatEndpoint(`/${e.target.value.replace(/^\//, "")}`)
+                                                }
+                                                placeholder="chat"
+                                                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] py-2 pl-6 pr-4 text-sm font-mono text-[var(--text-heading)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]/50 focus:outline-none transition-colors"
+                                            />
+                                        </div>
+                                        <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                                            POST endpoint for inference requests.
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
+                                            Health Endpoint
+                                        </label>
+                                        <div className="relative">
+                                            <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-[var(--text-muted)] font-mono select-none">
+                                                /
+                                            </span>
+                                            <input
+                                                type="text"
+                                                value={healthEndpoint.replace(/^\//, "")}
+                                                onChange={(e) =>
+                                                    setHealthEndpoint(`/${e.target.value.replace(/^\//, "")}`)
+                                                }
+                                                placeholder="healthz"
+                                                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-base)] py-2 pl-6 pr-4 text-sm font-mono text-[var(--text-heading)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]/50 focus:outline-none transition-colors"
+                                            />
+                                        </div>
+                                        <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                                            Used by Kubernetes readiness &amp; liveness probes.
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {/* Streaming protocol selector */}
+                                <div>
+                                    <label className="block text-xs font-medium text-[var(--text-muted)] mb-2">
+                                        Streaming Protocol
+                                    </label>
+                                    <div className="grid grid-cols-3 gap-2">
+                                        {PROTOCOL_OPTIONS.map((proto) => (
+                                            <button
+                                                key={proto.id}
+                                                type="button"
+                                                onClick={() => setStreamingProtocol(proto.id)}
+                                                className={`rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${streamingProtocol === proto.id
+                                                    ? "bg-[var(--accent)]/15 border-[var(--accent)]/40 text-[var(--accent)]"
+                                                    : "bg-[var(--bg-base)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:border-[var(--text-muted)]/40"
+                                                    }`}
+                                            >
+                                                <div className="text-xs font-semibold">{proto.label}</div>
+                                                <div className="text-[10px] mt-0.5 opacity-70">{proto.description}</div>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* ── Section 4: Environment Variables ── */}
                     <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] overflow-hidden">
                         <div className="border-b border-[var(--border)] px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div className="flex items-center gap-2.5">
@@ -620,12 +675,12 @@ function ConfigureAgentContent() {
                         </div>
                     </div>
 
-                    {/* Section 4: Agent Compute & Scaling */}
+                    {/* ── Section 5: Compute & Scaling ── */}
                     <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] overflow-hidden">
                         <div className="border-b border-[var(--border)] px-6 py-4 flex items-center gap-2.5">
                             <Cpu className="h-4 w-4 text-[var(--accent)]" />
                             <h2 className="text-sm font-semibold text-[var(--text-heading)]">
-                                Compute & Scaling Profile
+                                Compute &amp; Scaling Profile
                             </h2>
                         </div>
 
@@ -699,7 +754,7 @@ function ConfigureAgentContent() {
                     </div>
                 </div>
 
-                {/* Deployment Progress Bar / Status Banner when deploying */}
+                {/* Deployment Progress Banner */}
                 {isDeploying && (
                     <div className="rounded-2xl border border-[var(--accent)]/30 bg-[var(--bg-surface)] p-6 shadow-xl">
                         <div className="flex items-center gap-3">
@@ -708,9 +763,7 @@ function ConfigureAgentContent() {
                                 <h4 className="text-sm font-semibold text-[var(--text-heading)]">
                                     Deploying Agent to Kubernetes…
                                 </h4>
-                                <p className="text-xs text-[var(--accent)] font-mono mt-0.5">
-                                    {deployStep}
-                                </p>
+                                <p className="text-xs text-[var(--accent)] font-mono mt-0.5">{deployStep}</p>
                             </div>
                         </div>
                         <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-base)]">
@@ -719,14 +772,14 @@ function ConfigureAgentContent() {
                     </div>
                 )}
 
-                {/* Error banner if deployment fails */}
+                {/* Error Banner */}
                 {deployError && (
                     <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-300">
                         {deployError}
                     </div>
                 )}
 
-                {/* Bottom Bar: Cancel + Deploy Agent */}
+                {/* Bottom Bar */}
                 <div className="flex items-center justify-between pt-4 border-t border-[var(--border)]">
                     <Link
                         href="/new"
