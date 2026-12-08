@@ -19,7 +19,7 @@
   "devEngines": {
     "packageManager": {
       "name": "npm",
-      "version": "10.9.4"
+      "version": "11.21.2"
     }
   },
   "workspaces": [
